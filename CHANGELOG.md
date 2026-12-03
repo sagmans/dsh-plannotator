@@ -6,6 +6,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- Retired the temporary release-age waiver for `0.2.2-rc.5` and its
+  dependencies after every exempt version cleared the seven-day window.
+
 ## [0.3.1] - 2026-11-21
 
 ### Fixed
