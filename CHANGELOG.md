@@ -6,8 +6,23 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Compatibility
+
+- Verified against DeepSeek Harness `0.3.0-rc.2`, the release the registry
+  serves as `latest`. Added the `>=0.3.0-0 <0.4.0-0` range alternative to
+  `dsh.compatibility.dsh` and the harness peers, widened the `cordis` and
+  `schemastery` peers to `>=4.0.2 <4.3.0-0` and `>=3.18.2 <3.21.0-0`, and moved
+  harness `devDependencies` to `0.3.0-rc.2` with `cordis` `4.2.0` and
+  `schemastery` `3.20.0`. Earlier verified lines stay admitted.
+
 ### Security
 
+- Development installs temporarily exempt the exact versions of DeepSeek Harness
+  `0.3.0-rc.2` and its locked dependencies (18 packages) from the seven-day
+  release-age window, with the owner's approval. Remove the waiver on or after
+  `2026-12-21 08:33 UTC`, when the youngest entry
+  (`@deepseek-ai/dsh-session-data@0.3.0-rc.2`) clears the window. The published
+  package is unchanged.
 - Retired the temporary release-age waiver for `0.2.2-rc.5` and its
   dependencies after every exempt version cleared the seven-day window.
 
