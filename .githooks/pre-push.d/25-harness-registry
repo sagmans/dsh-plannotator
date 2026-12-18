@@ -16,13 +16,23 @@ set -eu
 # and this limit only catches a tool that hangs.
 REGISTRY_TIMEOUT_SECONDS=120
 
-# Helpers (run_with_timeout) from .githooks/lib.
+# Helpers (pushed_shas, at_sha, run_step) from .githooks/lib.
 # shellcheck source=/dev/null
 . "${HOOK_HELPERS:?run from .githooks (scripts/setup-hooks)}"
+: "${HOOK_STDIN_FILE:?run from .githooks (scripts/setup-hooks)}"
 
-top=$(git rev-parse --show-toplevel)
-if ! out=$(run_with_timeout "$REGISTRY_TIMEOUT_SECONDS" node "$top/tools/harness-matrix.mjs" --check-registry 2>&1); then
-	echo "$out" >&2
-	echo "pre-push: warning: $(basename -- "$0"): the harness registry latest is not verified or could not be read; bump the matrix per RELEASE.md#harness-matrix" >&2
-fi
+# The tool reads only package.json and pnpm-workspace.yaml with Node
+# built-ins, so the commit needs no install.
+# shellcheck disable=SC2329 # invoked by name via at_sha
+registry_check() {
+	run_step 'harness registry' "$REGISTRY_TIMEOUT_SECONDS" node tools/harness-matrix.mjs --check-registry || return 1
+}
+
+shas=$(pushed_shas <"$HOOK_STDIN_FILE") || exit 1
+for pp_commit in $shas; do
+	if ! out=$(at_sha "$pp_commit" registry_check 2>&1); then
+		echo "$out" >&2
+		echo "pre-push: warning: $(basename -- "$0"): the harness registry latest is not verified or could not be read at $pp_commit; bump the matrix per RELEASE.md#harness-matrix" >&2
+	fi
+done
 exit 0

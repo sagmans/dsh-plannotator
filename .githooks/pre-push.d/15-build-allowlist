@@ -12,11 +12,16 @@
 # (the pushed refs cannot be read, or there is no base to compare against),
 # because then nothing was checked at all.
 set -eu
+
 LOCK='pnpm-lock.yaml'
 POLICY='pnpm-workspace.yaml'
 # Marks a build-policy change among the package@version items in the warning.
 POLICY_ITEM='policy'
-Z40=0000000000000000000000000000000000000000
+
+# Helpers (pushed_shas, is_null_oid, push_destination) from .githooks/lib.
+# shellcheck source=/dev/null
+. "${HOOK_HELPERS:?run from .githooks (scripts/setup-hooks)}"
+
 # Packages allowed to build at commit $1 (exact names, "name: true").
 allowed_at() {
 	git show "$1:$POLICY" 2>/dev/null | awk '
@@ -37,28 +42,30 @@ policy_at() {
 	git show "$1:$POLICY" 2>/dev/null | grep -E '^(allowBuilds|strictDepBuilds|minimumReleaseAge|  [^ #])' || true
 }
 
-# Read the ref lines into a variable and loop in this shell: an exit inside a
-# piped `| while` loop would only leave its subshell.
+# Validate ref lines and remote context first; an error here must block the push.
 : "${HOOK_STDIN_FILE:?run from .githooks (scripts/setup-hooks)}"
-# Tag lines are skipped (grep exits 1 when only tags are pushed); a read
-# error blocks the push. The file is opened by grep itself, not by a shell
-# redirect, because a failed redirect also exits 1 and would pass as "only
-# tags pushed", skipping the check without a word.
-ba_lines=$(grep -v -e '^refs/tags/' -- "$HOOK_STDIN_FILE") || [ $? -eq 1 ] || {
-	echo "pre-push: $(basename -- "$0"): cannot read the pushed refs" >&2
-	exit 1
-}
+pushed_shas <"$HOOK_STDIN_FILE" >/dev/null || exit 1
+push_destination "${HOOK_PUSH_REMOTE:-}" || exit 1
+
+# Loop in this shell rather than `| while` so a missing comparison base exits non-zero.
 while read -r ba_ref ba_local _ba_remote_ref ba_remote; do
 	[ -n "$ba_ref" ] || continue
-	[ "$ba_local" != "$Z40" ] || continue
-	if [ "$ba_remote" != "$Z40" ] && git cat-file -e "$ba_remote^{commit}" 2>/dev/null; then
+	case "$ba_ref" in
+	refs/tags/*) continue ;;
+	esac
+	is_null_oid "$ba_local" && continue
+	if ! is_null_oid "$ba_remote" && git cat-file -e "$ba_remote^{commit}" 2>/dev/null; then
 		base=$ba_remote
+	elif [ -n "$PUSH_BASE_SHA" ] && git cat-file -e "$PUSH_BASE_SHA^{commit}" 2>/dev/null; then
+		base=$(git merge-base "$ba_local" "$PUSH_BASE_SHA" 2>/dev/null || true)
+	elif [ -n "$PUSH_TRACKING_REMOTE" ]; then
+		base=$(git merge-base "$ba_local" "refs/remotes/$PUSH_TRACKING_REMOTE/HEAD" 2>/dev/null ||
+			git merge-base "$ba_local" "refs/remotes/$PUSH_TRACKING_REMOTE/main" 2>/dev/null || true)
 	else
-		base=$(git merge-base "$ba_local" refs/remotes/origin/HEAD 2>/dev/null ||
-			git merge-base "$ba_local" refs/remotes/origin/main 2>/dev/null || true)
+		base=''
 	fi
 	if [ -z "$base" ]; then
-		echo "pre-push: $(basename -- "$0"): no base to compare $ba_ref against; fetch origin first" >&2
+		echo "pre-push: $(basename -- "$0"): no base to compare $ba_ref against; fetch the push remote first" >&2
 		exit 1
 	fi
 	need=''
@@ -85,6 +92,4 @@ while read -r ba_ref ba_local _ba_remote_ref ba_remote; do
 		fi
 	done
 	echo "pre-push: list these in the PR description; the PR reviewer must review them before approving the merge." >&2
-done <<EOF
-$ba_lines
-EOF
+done <"$HOOK_STDIN_FILE"
