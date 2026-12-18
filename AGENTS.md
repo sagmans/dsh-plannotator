@@ -19,7 +19,7 @@ release policy is `RELEASE.md` and is authoritative over anything here.
   `.npmrc` sets `strict-peer-dependencies=true` and `auto-install-peers=true`,
   so a stray dependency fails the install instead of resolving from a transitive
   copy.
-- Node >=22.19 (`engines`); the release workflow runs Node 24.22.1 with
+- Node >=22.19 (`engines`); the release workflow runs Node 24.24.0 with
   pnpm 11.21.0.
 - The bundle registers commands only. `cordis.patch.yml` inserts a
   self-inserting row and replaces nothing in the base, so a profile without this

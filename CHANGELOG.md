@@ -6,6 +6,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- The tag release workflow and `mise.toml` move to Node `24.24.0` for the
+  December 2026 LTS security release; the runtime note in `AGENTS.md` updates
+  to match.
+
 ## [0.4.0] - 2026-12-16
 
 ### Compatibility
