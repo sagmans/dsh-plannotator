@@ -101,7 +101,7 @@ export function resolveBinary(request: BinaryRequest): BinaryResolution {
     return { ok: true, path }
   }
 
-  const searchPath = request.env['PATH'] ?? ''
+  const searchPath = request.env.PATH ?? ''
   for (const directory of searchPath.split(delimiter)) {
     if (directory === '') continue
     const candidate = resolve(directory, 'plannotator')

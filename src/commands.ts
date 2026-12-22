@@ -159,6 +159,11 @@ async function runOne(options: RunOptions): Promise<CommandResult> {
   }
 }
 
+/** Result of checking whether a typed filesystem target exists as expected. */
+type PathCheckResult =
+  | { readonly ok: true; readonly path: string }
+  | { readonly ok: false; readonly error: string }
+
 /**
  * Vet a typed target that must exist on disk.
  *
@@ -167,11 +172,7 @@ async function runOne(options: RunOptions): Promise<CommandResult> {
  * @param want - the kind of entry the surface accepts.
  * @returns the absolute path, or the usage text to report.
  */
-function existingPath(
-  cwd: string,
-  token: string,
-  want: 'file' | 'entry',
-): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly error: string } {
+function existingPath(cwd: string, token: string, want: 'file' | 'entry'): PathCheckResult {
   const path = resolveTypedPath(cwd, token)
   if (!existsSync(path)) return { ok: false, error: `${path} does not exist` }
   const facts = statSync(path)
@@ -191,6 +192,209 @@ function singleOperand(parsed: ParsedLine): string | undefined | null {
   return null
 }
 
+/** Shared command-registration state passed to each surface command builder. */
+interface CommandRuntime {
+  readonly ctx: Context
+  readonly deps: CommandDeps
+  readonly plansDir: string
+  readonly inFlight: Set<AbortController>
+  readonly busy: { current: boolean }
+}
+
+/** Build the `/plan` command definition so session-log and file plan reviews share one handler. */
+function buildPlanCommand(runtime: CommandRuntime): CommandDefinition {
+  const { ctx, deps, plansDir, inFlight, busy } = runtime
+  return {
+    name: COMMAND_PLAN,
+    description:
+      'Review the latest plan (or a markdown file) in the browser and return the decision',
+    input: { hint: '[file.md] [--markdown] [--no-jina] [--tailscale]' },
+    handler: async (invocation) => {
+      const parsed = parseTypedLine(invocation.rawInput.trim().split(/\s+/u), ANNOTATE_FLAGS)
+      if (!parsed.ok) return { kind: 'error', text: parsed.error }
+      const operand = singleOperand(parsed.value)
+      if (operand === null) return { kind: 'error', text: `usage: /${COMMAND_PLAN} [file.md]` }
+
+      let target: string
+      if (operand !== undefined) {
+        if (classifyTarget(operand) !== 'path') {
+          return {
+            kind: 'error',
+            text: `usage: /${COMMAND_PLAN} [file.md] — a URL has no plan to review`,
+          }
+        }
+        const vetted = existingPath(sessionCwd(invocation.agent), operand, 'file')
+        if (!vetted.ok) return { kind: 'error', text: vetted.error }
+        target = vetted.path
+      } else {
+        const plan = newestPlan(invocation.agent.session.snapshotEvents())
+        if (plan === undefined) {
+          return {
+            kind: 'error',
+            text: `no plan in this session yet; pass a markdown file: /${COMMAND_PLAN} plan.md`,
+          }
+        }
+        if (oversize(plan, deps.config.maxInputBytes)) {
+          return {
+            kind: 'error',
+            text: 'the plan is larger than maxInputBytes; write it to a file and pass the path',
+          }
+        }
+        // The snapshot path is what the reviewer's URL and the CLI's plan
+        // history both key on, so it is resolved before the run, not after.
+        const written = writePlanSnapshot(
+          plansDir,
+          invocation.agent.session.id,
+          plan,
+          deps.snapshotIo,
+        )
+        if (!written.ok) {
+          return { kind: 'error', text: `could not write the plan snapshot: ${written.error}` }
+        }
+        target = planSnapshotPath(plansDir, invocation.agent.session.id)
+      }
+
+      return runOne({
+        ctx,
+        deps,
+        agent: invocation.agent,
+        signal: invocation.signal,
+        surface: 'plan',
+        target,
+        argv: buildAnnotateArgs(target, { tailscale: deps.config.tailscale }),
+        stdin: undefined,
+        map: outcomeFromAnnotate,
+        inFlight,
+        busy,
+      })
+    },
+  }
+}
+
+/** Build the `/review` command definition for worktree and PR code reviews. */
+function buildReviewCommand(runtime: CommandRuntime): CommandDefinition {
+  const { ctx, deps, inFlight, busy } = runtime
+  return {
+    name: COMMAND_REVIEW,
+    description: 'Review working-tree changes or a pull request in the browser',
+    input: {
+      hint: '[--git|--gitbutler] [--base <ref>] [--diff-type <type>] [--no-local] [--tailscale] [PR_URL]',
+    },
+    handler: async (invocation) => {
+      const parsed = parseTypedLine(invocation.rawInput.trim().split(/\s+/u), REVIEW_FLAGS)
+      if (!parsed.ok) return { kind: 'error', text: parsed.error }
+      const operand = singleOperand(parsed.value)
+      if (operand === null) {
+        return { kind: 'error', text: `usage: /${COMMAND_REVIEW} [options] [PR_URL]` }
+      }
+      if (operand !== undefined && classifyTarget(operand) !== 'url') {
+        return {
+          kind: 'error',
+          text:
+            'usage: /' +
+            COMMAND_REVIEW +
+            ' [options] [PR_URL] — a code review reads the worktree or a PR URL',
+        }
+      }
+      const target = operand ?? sessionCwd(invocation.agent)
+      return runOne({
+        ctx,
+        deps,
+        agent: invocation.agent,
+        signal: invocation.signal,
+        surface: 'review',
+        target,
+        argv: buildReviewArgs(parsed.value, { tailscale: deps.config.tailscale }),
+        stdin: undefined,
+        map: outcomeFromReview,
+        inFlight,
+        busy,
+      })
+    },
+  }
+}
+
+/** Build the `/annotate` command definition for files, folders, and URLs. */
+function buildAnnotateCommand(runtime: CommandRuntime): CommandDefinition {
+  const { ctx, deps, inFlight, busy } = runtime
+  return {
+    name: COMMAND_ANNOTATE,
+    description: 'Annotate a markdown or text file, a folder, or a URL in the browser',
+    input: { hint: '<file|folder|https://…> [--markdown] [--no-jina] [--app] [--tailscale]' },
+    handler: async (invocation) => {
+      const parsed = parseTypedLine(invocation.rawInput.trim().split(/\s+/u), ANNOTATE_FLAGS)
+      if (!parsed.ok) return { kind: 'error', text: parsed.error }
+      const operand = singleOperand(parsed.value)
+      if (operand === undefined || operand === null) {
+        return { kind: 'error', text: `usage: /${COMMAND_ANNOTATE} <file|folder|URL>` }
+      }
+      const kind = classifyTarget(operand)
+      if (kind === undefined) {
+        return { kind: 'error', text: `usage: /${COMMAND_ANNOTATE} <file|folder|URL>` }
+      }
+      let target = operand
+      if (kind === 'path') {
+        const vetted = existingPath(sessionCwd(invocation.agent), operand, 'entry')
+        if (!vetted.ok) return { kind: 'error', text: vetted.error }
+        target = vetted.path
+      }
+      return runOne({
+        ctx,
+        deps,
+        agent: invocation.agent,
+        signal: invocation.signal,
+        surface: 'annotate',
+        target,
+        argv: buildAnnotateArgs(target, { tailscale: deps.config.tailscale }),
+        stdin: undefined,
+        map: outcomeFromAnnotate,
+        inFlight,
+        busy,
+      })
+    },
+  }
+}
+
+/** Build the `/annotate-last` command definition for the newest assistant reply. */
+function buildLastCommand(runtime: CommandRuntime): CommandDefinition {
+  const { ctx, deps, inFlight, busy } = runtime
+  return {
+    name: COMMAND_LAST,
+    description: 'Annotate the newest assistant message in the browser',
+    input: { hint: '(no arguments)' },
+    handler: async (invocation) => {
+      const parsed = parseTypedLine(invocation.rawInput.trim().split(/\s+/u), [])
+      if (!parsed.ok) return { kind: 'error', text: parsed.error }
+      if (parsed.value.positionals.length > 0) {
+        return { kind: 'error', text: `usage: /${COMMAND_LAST} (no arguments)` }
+      }
+      const text = newestAssistantText(invocation.agent.session.deriveMessages())
+      if (text === undefined) {
+        return { kind: 'error', text: 'this session has no assistant message to annotate yet' }
+      }
+      if (oversize(text, deps.config.maxInputBytes)) {
+        return {
+          kind: 'error',
+          text: 'the message is larger than maxInputBytes; annotate a file instead',
+        }
+      }
+      return runOne({
+        ctx,
+        deps,
+        agent: invocation.agent,
+        signal: invocation.signal,
+        surface: 'last',
+        target: 'the last assistant message',
+        argv: buildAnnotateLastArgs({ tailscale: deps.config.tailscale }),
+        stdin: text,
+        map: outcomeFromAnnotateLast,
+        inFlight,
+        busy,
+      })
+    },
+  }
+}
+
 /**
  * Register every plannotator command on the command registry.
  *
@@ -202,182 +406,12 @@ export function registerPlannotatorCommands(ctx: Context, deps: CommandDeps): ()
   const inFlight = new Set<AbortController>()
   const busy = { current: false }
   const plansDir = resolvePlansDir(resolveDataDir(deps.config, deps.env))
-
-  const definitions: CommandDefinition[] = [
-    {
-      name: COMMAND_PLAN,
-      description:
-        'Review the latest plan (or a markdown file) in the browser and return the decision',
-      input: { hint: '[file.md] [--markdown] [--no-jina] [--tailscale]' },
-      handler: async (invocation) => {
-        const parsed = parseTypedLine(invocation.rawInput.trim().split(/\s+/u), ANNOTATE_FLAGS)
-        if (!parsed.ok) return { kind: 'error', text: parsed.error }
-        const operand = singleOperand(parsed.value)
-        if (operand === null) return { kind: 'error', text: `usage: /${COMMAND_PLAN} [file.md]` }
-
-        let target: string
-        if (operand !== undefined) {
-          if (classifyTarget(operand) !== 'path') {
-            return {
-              kind: 'error',
-              text: `usage: /${COMMAND_PLAN} [file.md] — a URL has no plan to review`,
-            }
-          }
-          const vetted = existingPath(sessionCwd(invocation.agent), operand, 'file')
-          if (!vetted.ok) return { kind: 'error', text: vetted.error }
-          target = vetted.path
-        } else {
-          const plan = newestPlan(invocation.agent.session.snapshotEvents())
-          if (plan === undefined) {
-            return {
-              kind: 'error',
-              text: `no plan in this session yet; pass a markdown file: /${COMMAND_PLAN} plan.md`,
-            }
-          }
-          if (oversize(plan, deps.config.maxInputBytes)) {
-            return {
-              kind: 'error',
-              text: 'the plan is larger than maxInputBytes; write it to a file and pass the path',
-            }
-          }
-          // The snapshot path is what the reviewer's URL and the CLI's plan
-          // history both key on, so it is resolved before the run, not after.
-          const written = writePlanSnapshot(
-            plansDir,
-            invocation.agent.session.id,
-            plan,
-            deps.snapshotIo,
-          )
-          if (!written.ok) {
-            return { kind: 'error', text: `could not write the plan snapshot: ${written.error}` }
-          }
-          target = planSnapshotPath(plansDir, invocation.agent.session.id)
-        }
-
-        return runOne({
-          ctx,
-          deps,
-          agent: invocation.agent,
-          signal: invocation.signal,
-          surface: 'plan',
-          target,
-          argv: buildAnnotateArgs(target, { tailscale: deps.config.tailscale }),
-          stdin: undefined,
-          map: outcomeFromAnnotate,
-          inFlight,
-          busy,
-        })
-      },
-    },
-    {
-      name: COMMAND_REVIEW,
-      description: 'Review working-tree changes or a pull request in the browser',
-      input: {
-        hint: '[--git|--gitbutler] [--base <ref>] [--diff-type <type>] [--no-local] [--tailscale] [PR_URL]',
-      },
-      handler: async (invocation) => {
-        const parsed = parseTypedLine(invocation.rawInput.trim().split(/\s+/u), REVIEW_FLAGS)
-        if (!parsed.ok) return { kind: 'error', text: parsed.error }
-        const operand = singleOperand(parsed.value)
-        if (operand === null) {
-          return { kind: 'error', text: `usage: /${COMMAND_REVIEW} [options] [PR_URL]` }
-        }
-        if (operand !== undefined && classifyTarget(operand) !== 'url') {
-          return {
-            kind: 'error',
-            text:
-              'usage: /' +
-              COMMAND_REVIEW +
-              ' [options] [PR_URL] — a code review reads the worktree or a PR URL',
-          }
-        }
-        const target = operand ?? sessionCwd(invocation.agent)
-        return runOne({
-          ctx,
-          deps,
-          agent: invocation.agent,
-          signal: invocation.signal,
-          surface: 'review',
-          target,
-          argv: buildReviewArgs(parsed.value, { tailscale: deps.config.tailscale }),
-          stdin: undefined,
-          map: outcomeFromReview,
-          inFlight,
-          busy,
-        })
-      },
-    },
-    {
-      name: COMMAND_ANNOTATE,
-      description: 'Annotate a markdown or text file, a folder, or a URL in the browser',
-      input: { hint: '<file|folder|https://…> [--markdown] [--no-jina] [--app] [--tailscale]' },
-      handler: async (invocation) => {
-        const parsed = parseTypedLine(invocation.rawInput.trim().split(/\s+/u), ANNOTATE_FLAGS)
-        if (!parsed.ok) return { kind: 'error', text: parsed.error }
-        const operand = singleOperand(parsed.value)
-        if (operand === undefined || operand === null) {
-          return { kind: 'error', text: `usage: /${COMMAND_ANNOTATE} <file|folder|URL>` }
-        }
-        const kind = classifyTarget(operand)
-        if (kind === undefined) {
-          return { kind: 'error', text: `usage: /${COMMAND_ANNOTATE} <file|folder|URL>` }
-        }
-        let target = operand
-        if (kind === 'path') {
-          const vetted = existingPath(sessionCwd(invocation.agent), operand, 'entry')
-          if (!vetted.ok) return { kind: 'error', text: vetted.error }
-          target = vetted.path
-        }
-        return runOne({
-          ctx,
-          deps,
-          agent: invocation.agent,
-          signal: invocation.signal,
-          surface: 'annotate',
-          target,
-          argv: buildAnnotateArgs(target, { tailscale: deps.config.tailscale }),
-          stdin: undefined,
-          map: outcomeFromAnnotate,
-          inFlight,
-          busy,
-        })
-      },
-    },
-    {
-      name: COMMAND_LAST,
-      description: 'Annotate the newest assistant message in the browser',
-      input: { hint: '(no arguments)' },
-      handler: async (invocation) => {
-        const parsed = parseTypedLine(invocation.rawInput.trim().split(/\s+/u), [])
-        if (!parsed.ok) return { kind: 'error', text: parsed.error }
-        if (parsed.value.positionals.length > 0) {
-          return { kind: 'error', text: `usage: /${COMMAND_LAST} (no arguments)` }
-        }
-        const text = newestAssistantText(invocation.agent.session.deriveMessages())
-        if (text === undefined) {
-          return { kind: 'error', text: 'this session has no assistant message to annotate yet' }
-        }
-        if (oversize(text, deps.config.maxInputBytes)) {
-          return {
-            kind: 'error',
-            text: 'the message is larger than maxInputBytes; annotate a file instead',
-          }
-        }
-        return runOne({
-          ctx,
-          deps,
-          agent: invocation.agent,
-          signal: invocation.signal,
-          surface: 'last',
-          target: 'the last assistant message',
-          argv: buildAnnotateLastArgs({ tailscale: deps.config.tailscale }),
-          stdin: text,
-          map: outcomeFromAnnotateLast,
-          inFlight,
-          busy,
-        })
-      },
-    },
+  const runtime: CommandRuntime = { ctx, deps, plansDir, inFlight, busy }
+  const definitions = [
+    buildPlanCommand(runtime),
+    buildReviewCommand(runtime),
+    buildAnnotateCommand(runtime),
+    buildLastCommand(runtime),
   ]
 
   const disposers = definitions.map((definition) => ctx.commands.register(definition))

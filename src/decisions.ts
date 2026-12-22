@@ -85,7 +85,7 @@ export function readJsonRecord(text: string): Record<string, unknown> | undefine
 
 /** Narrow a record's `decision` field, or `undefined` when it names no known verdict. */
 function readDecision(record: Record<string, unknown> | undefined): ReviewDecision | undefined {
-  const value = record?.['decision']
+  const value = record?.decision
   if (value === DECISION_APPROVED || value === DECISION_ANNOTATED || value === DECISION_DISMISSED) {
     return value
   }

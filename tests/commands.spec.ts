@@ -45,7 +45,7 @@ after(() => {
 /** Environment shared by every handler in this suite. */
 function childEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   return {
-    PATH: process.env['PATH'] ?? '',
+    PATH: process.env.PATH ?? '',
     PLANNOTATOR_BIN: FIXTURE,
     FAKE_RECORD: join(scratch, 'record.json'),
     ...extra,

@@ -101,15 +101,15 @@ function readCount(raw: Record<string, unknown>, key: 'reviewTimeoutMs' | 'maxIn
  */
 export function normalizeConfig(raw: unknown): PlannotatorConfig {
   if (!isRecord(raw)) return CONFIG_DEFAULTS
-  const approveNotes = raw['approveNotes']
+  const approveNotes = raw.approveNotes
   const steerOrIgnore =
     typeof approveNotes === 'string' &&
     (APPROVE_NOTES_MODES as readonly string[]).includes(approveNotes)
       ? (approveNotes as ApproveNotesMode)
       : CONFIG_DEFAULTS.approveNotes
   return {
-    binary: typeof raw['binary'] === 'string' ? raw['binary'] : CONFIG_DEFAULTS.binary,
-    dataDir: typeof raw['dataDir'] === 'string' ? raw['dataDir'] : CONFIG_DEFAULTS.dataDir,
+    binary: typeof raw.binary === 'string' ? raw.binary : CONFIG_DEFAULTS.binary,
+    dataDir: typeof raw.dataDir === 'string' ? raw.dataDir : CONFIG_DEFAULTS.dataDir,
     reviewTimeoutMs: readCount(raw, 'reviewTimeoutMs'),
     tailscale: readBoolean(raw, 'tailscale'),
     steerFeedback: readBoolean(raw, 'steerFeedback'),

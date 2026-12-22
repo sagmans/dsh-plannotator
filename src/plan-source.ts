@@ -27,15 +27,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * @returns the plan markdown, or `undefined` when the event is not a readable plan call.
  */
 export function planFromToolCall(event: unknown): string | undefined {
-  if (!isRecord(event) || event['type'] !== 'tool/call') return undefined
-  const data = event['data']
-  if (!isRecord(data) || data['name'] !== EXIT_PLAN_MODE_TOOL) return undefined
-  const raw = data['arguments']
+  if (!isRecord(event) || event.type !== 'tool/call') return undefined
+  const data = event.data
+  if (!isRecord(data) || data.name !== EXIT_PLAN_MODE_TOOL) return undefined
+  const raw = data.arguments
   if (typeof raw !== 'string') return undefined
   try {
     const parsed: unknown = JSON.parse(raw)
     if (!isRecord(parsed)) return undefined
-    const plan = parsed['plan']
+    const plan = parsed.plan
     return typeof plan === 'string' && plan.trim() !== '' ? plan : undefined
   } catch {
     return undefined
