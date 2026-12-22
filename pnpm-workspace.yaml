@@ -1,5 +1,24 @@
 # Newly resolved releases wait a week so compromise reports can surface.
 minimumReleaseAge: 10080
+# Temporary, owner-approved release-age waiver for 0.3.0-rc.4 and its exact
+# locked dependencies. Remove on or after 2026-12-24 11:57 UTC, when the youngest
+# entry (@deepseek-ai/dsh-error@0.3.0-rc.4, published 2026-12-17T11:56:08.237Z) clears the seven-day window.
+minimumReleaseAgeExclude:
+  - '@deepseek-ai/dsh-agent@0.3.0-rc.4'
+  - '@deepseek-ai/dsh-attachment@0.3.0-rc.4'
+  - '@deepseek-ai/dsh-brand@0.3.0-rc.4'
+  - '@deepseek-ai/dsh-commands@0.3.0-rc.4'
+  - '@deepseek-ai/dsh-error@0.3.0-rc.4'
+  - '@deepseek-ai/dsh-llm@0.3.0-rc.4'
+  - '@deepseek-ai/dsh-scope@0.3.0-rc.4'
+  - '@deepseek-ai/dsh-session-data@0.3.0-rc.4'
+  - '@deepseek-ai/dsh-session-projection@0.3.0-rc.4'
+  - '@deepseek-ai/dsh-session@0.3.0-rc.4'
+  - '@deepseek-ai/dsh-system-prompt@0.3.0-rc.4'
+  - '@deepseek-ai/dsh-timeout@0.3.0-rc.4'
+  - '@deepseek-ai/dsh-typert-protocol@0.3.0-rc.4'
+  - '@deepseek-ai/dsh-util-crypto@0.3.0-rc.4'
+  - '@deepseek-ai/dsh-util-values@0.3.0-rc.4'
 # Only reviewed packages may run install or build scripts: exact names, no
 # globs. Any package with a build script that is not listed fails the install
 # (strictDepBuilds) instead of being skipped silently.
